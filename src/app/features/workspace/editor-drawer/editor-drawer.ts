@@ -29,6 +29,7 @@ export class EditorDrawer implements OnInit {
   private fb = inject(FormBuilder);
   private store = inject(DocumentsStore);
   private toasts = inject(ToastService);
+  private document = inject(DOCUMENT);
   private titleInput = viewChild<ElementRef<HTMLInputElement>>('titleInput');
 
   protected formSig = signal<FormGroup | null>(null);
@@ -39,7 +40,7 @@ export class EditorDrawer implements OnInit {
   protected tagsDef: FieldDef = { id: 'doc-tags', key: 'tags', label: 'Tags', type: 'tags', required: false, placeholder: 'birds, dawn, water…' };
 
   constructor() {
-    const body = inject(DOCUMENT).body;
+    const body = this.document.body;
     const prevOverflow = body.style.overflow;
     body.style.overflow = 'hidden';
     inject(DestroyRef).onDestroy(() => { body.style.overflow = prevOverflow; });
@@ -101,7 +102,7 @@ export class EditorDrawer implements OnInit {
     if (f.invalid) {
       f.markAllAsTouched();
       this.toasts.warn('A few fields need attention before this can be filed.');
-      const bad = document.querySelector('.ng-invalid') as HTMLElement | null;
+      const bad = this.document.querySelector('.ng-invalid') as HTMLElement | null;
       bad?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
