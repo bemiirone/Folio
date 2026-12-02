@@ -1,6 +1,3 @@
-import { createApp, errorHandler } from '../server/app.mjs';
-
-const app = createApp();
-app.use(errorHandler);
+import { app } from '../server/index.mjs';
 
 export default app;
