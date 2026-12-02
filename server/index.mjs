@@ -325,17 +325,15 @@ if (existsSync(join(dist, 'index.html'))) {
   });
 }
 
-app.listen(PORT, async () => {
-  const cols = await db.collections();
-  const docs = await db.documents();
-  console.log('');
-  console.log('  📒 Folio local API');
-  console.log(`  → http://localhost:${PORT}/api  ·  storage: mongodb`);
-  console.log(`  → ${cols.length} collections, ${docs.length} documents`);
-  if (existsSync(join(dist, 'index.html'))) console.log(`  → serving built app at http://localhost:${PORT}`);
-  console.log('  → ng serve proxies /api here automatically (proxy.conf.json)');
-  console.log('');
-});
+/* Vercel supplies the server — only listen when running locally. */
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    console.log(`\n  📒 Folio API → http://localhost:${PORT}/api`);
+    console.log(`  → MongoDB: ${process.env.MONGODB_DB ?? 'folio'}\n`);
+  });
+}
+
+export { app };
 
 process.on('SIGINT', async () => { await db.close(); process.exit(0); });
 process.on('SIGTERM', async () => { await db.close(); process.exit(0); });

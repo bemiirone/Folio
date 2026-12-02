@@ -5,16 +5,21 @@ const dbName = process.env.MONGODB_DB ?? 'folio';
 
 let client = null;
 
-async function getClient() {
+let clientPromise = null;
+
+function getClient() {
   if (!uri) throw new Error('MONGODB_URI is not set.');
-  if (!client) {
-    client = new MongoClient(uri, {
+  if (!clientPromise) {
+    const c = new MongoClient(uri, {
       maxPoolSize: 5,
       serverSelectionTimeoutMS: 8000,
     });
-    await client.connect();
+    clientPromise = c.connect().catch((err) => {
+      clientPromise = null;
+      throw err;
+    });
   }
-  return client;
+  return clientPromise;
 }
 
 async function getDb() {
@@ -23,6 +28,11 @@ async function getDb() {
 }
 
 const noMongoId = { projection: { _id: 0 } };
+const flatValue = (v) => (Array.isArray(v) ? v.join(' ') : v == null ? '' : String(v));
+const docHaystack = (d) =>
+  [d.title, (d.tags ?? []).join(' '), ...Object.values(d.values ?? {}).map(flatValue)]
+    .join(' \u0001 ')
+    .toLowerCase();
 
 export class MongoDb {
   async collections() {
@@ -57,11 +67,9 @@ export class MongoDb {
     const db = await getDb();
     const record = { ...col };
     delete record._id;
-    await db.collection('collections').updateOne(
-      { id: record.id },
-      { $set: record },
-      { upsert: true },
-    );
+    await db
+      .collection('collections')
+      .updateOne({ id: record.id }, { $set: record }, { upsert: true });
     return record;
   }
 
@@ -77,11 +85,9 @@ export class MongoDb {
     const db = await getDb();
     const record = { ...doc };
     delete record._id;
-    await db.collection('documents').updateOne(
-      { id: record.id },
-      { $set: record },
-      { upsert: true },
-    );
+    await db
+      .collection('documents')
+      .updateOne({ id: record.id }, { $set: record }, { upsert: true });
     return record;
   }
 
@@ -154,10 +160,10 @@ export class MongoDb {
   }
 
   async close() {
-    if (client) {
-      await client.close();
-      client = null;
-    }
+    if (!clientPromise) return;
+    const c = await clientPromise.catch(() => null);
+    clientPromise = null;
+    if (c) await c.close();
   }
 }
 
