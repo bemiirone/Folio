@@ -1,39 +1,164 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { MongoClient } from 'mongodb';
 
-/** Tiny local document database: one JSON file, debounced atomic writes. */
-export class JsonDb {
-  constructor(file) {
-    this.file = file;
-    this.data = null;
-    this._timer = null;
+const uri = process.env.MONGODB_URI;
+const dbName = process.env.MONGODB_DB ?? 'folio';
+
+let client = null;
+
+async function getClient() {
+  if (!uri) throw new Error('MONGODB_URI is not set.');
+  if (!client) {
+    client = new MongoClient(uri, {
+      maxPoolSize: 5,
+      serverSelectionTimeoutMS: 8000,
+    });
+    await client.connect();
+  }
+  return client;
+}
+
+async function getDb() {
+  const c = await getClient();
+  return c.db(dbName);
+}
+
+const noMongoId = { projection: { _id: 0 } };
+
+export class MongoDb {
+  async collections() {
+    const db = await getDb();
+    return db.collection('collections').find({}, noMongoId).toArray();
   }
 
-  load(seedFn) {
-    if (existsSync(this.file)) {
-      try {
-        this.data = JSON.parse(readFileSync(this.file, 'utf8'));
-        return this.data;
-      } catch {
-        console.warn('[folio-db] folio.json was corrupt — reseeding demo data.');
-      }
+  async documents() {
+    const db = await getDb();
+    return db.collection('documents').find({}, noMongoId).toArray();
+  }
+
+  async getCollection(id) {
+    const db = await getDb();
+    return db.collection('collections').findOne({ id }, noMongoId);
+  }
+
+  async getDocument(id) {
+    const db = await getDb();
+    return db.collection('documents').findOne({ id }, noMongoId);
+  }
+
+  async insertCollection(col) {
+    const db = await getDb();
+    const record = { ...col };
+    delete record._id;
+    await db.collection('collections').insertOne(record);
+    return record;
+  }
+
+  async putCollection(col) {
+    const db = await getDb();
+    const record = { ...col };
+    delete record._id;
+    await db.collection('collections').updateOne(
+      { id: record.id },
+      { $set: record },
+      { upsert: true },
+    );
+    return record;
+  }
+
+  async insertDocument(doc) {
+    const db = await getDb();
+    const record = { ...doc };
+    delete record._id;
+    await db.collection('documents').insertOne(record);
+    return record;
+  }
+
+  async putDocument(doc) {
+    const db = await getDb();
+    const record = { ...doc };
+    delete record._id;
+    await db.collection('documents').updateOne(
+      { id: record.id },
+      { $set: record },
+      { upsert: true },
+    );
+    return record;
+  }
+
+  async putDocuments(docs) {
+    if (!docs.length) return;
+    const db = await getDb();
+    await db.collection('documents').bulkWrite(
+      docs.map((doc) => {
+        const record = { ...doc };
+        delete record._id;
+        return {
+          updateOne: {
+            filter: { id: record.id },
+            update: { $set: record },
+            upsert: true,
+          },
+        };
+      }),
+    );
+  }
+
+  async countByCollection(collectionId) {
+    const db = await getDb();
+    return db.collection('documents').countDocuments({ collectionId });
+  }
+
+  async documentsByCollection(collectionId, { q, tag, starred, sortFn } = {}) {
+    const db = await getDb();
+    const filter = { collectionId };
+    if (starred) filter.starred = true;
+    if (tag) filter.tags = tag;
+    let docs = await db.collection('documents').find(filter, noMongoId).toArray();
+    if (q) {
+      const lower = q.toLowerCase();
+      docs = docs.filter((d) => docHaystack(d).includes(lower));
     }
-    this.data = seedFn();
-    this.flushSync();
-    return this.data;
+    if (sortFn) docs.sort(sortFn);
+    return docs;
   }
 
-  /** Debounced write: tmp file + rename, so a crash never truncates the store. */
-  flush() {
-    clearTimeout(this._timer);
-    this._timer = setTimeout(() => this.flushSync(), 120);
+  async deleteCollection(id) {
+    const db = await getDb();
+    await db.collection('collections').deleteOne({ id });
   }
 
-  flushSync() {
-    clearTimeout(this._timer);
-    mkdirSync(dirname(this.file), { recursive: true });
-    const tmp = this.file + '.tmp';
-    writeFileSync(tmp, JSON.stringify(this.data, null, 2));
-    renameSync(tmp, this.file);
+  async deleteDocuments(ids) {
+    if (!ids.length) return;
+    const db = await getDb();
+    await db.collection('documents').deleteMany({ id: { $in: ids } });
+  }
+
+  async deleteDocumentsByCollection(collectionId) {
+    const db = await getDb();
+    await db.collection('documents').deleteMany({ collectionId });
+  }
+
+  async reset(seedFn) {
+    const data = seedFn();
+    const db = await getDb();
+    await Promise.all([
+      db.collection('collections').deleteMany({}),
+      db.collection('documents').deleteMany({}),
+    ]);
+    if (data.collections?.length) {
+      await db.collection('collections').insertMany(data.collections);
+    }
+    if (data.documents?.length) {
+      await db.collection('documents').insertMany(data.documents);
+    }
+  }
+
+  async close() {
+    if (client) {
+      await client.close();
+      client = null;
+    }
   }
 }
+
+export const db = new MongoDb();

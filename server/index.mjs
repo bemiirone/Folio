@@ -1,17 +1,13 @@
-import express from 'express';
 import { existsSync } from 'node:fs';
+import express from 'express';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { JsonDb } from './db.mjs';
+import { db } from './db.mjs';
 import { seed } from './seed.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const FILE = join(here, 'data', 'folio.json');
 const PORT = process.env['PORT'] || 3000;
-
-const db = new JsonDb(FILE);
-db.load(seed);
 
 const app = express();
 app.use(express.json({ limit: '2mb' }));
@@ -46,10 +42,8 @@ const SORTS = {
 const now = () => new Date().toISOString();
 const bad = (res, message) => res.status(400).json({ message });
 const missing = (res, what) => res.status(404).json({ message: `${what} not found.` });
-const findCollection = (id) => db.data.collections.find((c) => c.id === id);
-const findDoc = (id) => db.data.documents.find((d) => d.id === id);
-const withCount = (c) => ({ ...c, docCount: db.data.documents.filter((d) => d.collectionId === c.id).length });
-const touch = (c) => { c.updatedAt = now(); };
+const withCount = async (c) => ({ ...c, docCount: await db.countByCollection(c.id) });
+const touch = async (c) => { c.updatedAt = now(); await db.putCollection(c); };
 
 const flatValue = (v) => Array.isArray(v) ? v.join(' ') : v == null ? '' : String(v);
 const docHaystack = (d) => [d.title, d.tags.join(' '), ...Object.values(d.values).map(flatValue)].join(' \u0001 ').toLowerCase();
@@ -94,43 +88,48 @@ function docInput(body, res) {
 
 /* ---------- health & meta ---------- */
 
-app.get('/api/health', (_req, res) => res.json({
-  ok: true, name: 'folio-local', version: '1.0.0',
-  collections: db.data.collections.length, docs: db.data.documents.length,
-  uptime: Math.round(process.uptime()), storage: 'server/data/folio.json',
-}));
+app.get('/api/health', async (_req, res) => {
+  const cols = await db.collections();
+  const docs = await db.documents();
+  res.json({
+    ok: true, name: 'folio', version: '1.0.0',
+    collections: cols.length, docs: docs.length,
+    uptime: Math.round(process.uptime()), storage: 'mongodb',
+  });
+});
 
-app.post('/api/reset', (_req, res) => {
-  db.data = seed();
-  db.flush();
-  res.json({ ok: true, collections: db.data.collections.length, docs: db.data.documents.length });
+app.post('/api/reset', async (_req, res) => {
+  await db.reset(seed);
+  const cols = await db.collections();
+  const docs = await db.documents();
+  res.json({ ok: true, collections: cols.length, docs: docs.length });
 });
 
 /* ---------- collections ---------- */
 
-app.get('/api/collections', (_req, res) => {
-  const cols = [...db.data.collections].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map(withCount);
-  res.json(cols);
+app.get('/api/collections', async (_req, res) => {
+  const cols = await db.collections();
+  const withCounts = await Promise.all(cols.map(withCount));
+  res.json(withCounts.sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
 });
 
-app.post('/api/collections', (req, res) => {
+app.post('/api/collections', async (req, res) => {
   const name = String(req.body?.name ?? '').trim();
   if (!name) return bad(res, 'A collection needs a name.');
   const col = {
     id: randomUUID(), name: name.slice(0, 60),
     description: String(req.body?.description ?? '').slice(0, 200),
     icon: req.body?.icon ?? 'folder',
-    color: /^#[0-9a-fA-F]{6}$/.test(req.body?.color ?? '') ? req.body.color : PALETTE[db.data.collections.length % PALETTE.length],
+    color: /^#[0-9a-fA-F]{6}$/.test(req.body?.color ?? '') ? req.body.color : PALETTE[(await db.collections()).length % PALETTE.length],
     schema: sanitizeSchema(req.body?.schema ?? []) ?? [],
     createdAt: now(), updatedAt: now(),
   };
-  db.data.collections.push(col);
-  db.flush();
-  res.status(201).json(withCount(col));
+  await db.insertCollection(col);
+  res.status(201).json(await withCount(col));
 });
 
-app.patch('/api/collections/:id', (req, res) => {
-  const col = findCollection(req.params.id);
+app.patch('/api/collections/:id', async (req, res) => {
+  const col = await db.getCollection(req.params.id);
   if (!col) return missing(res, 'Collection');
   const b = req.body ?? {};
   if (b.name !== undefined) {
@@ -146,69 +145,70 @@ app.patch('/api/collections/:id', (req, res) => {
     if (!schema) return bad(res, 'Schema must be an array of field definitions.');
     col.schema = schema;
   }
-  touch(col);
-  db.flush();
-  res.json(withCount(col));
+  col.updatedAt = now();
+  await db.putCollection(col);
+  res.json(await withCount(col));
 });
 
-app.delete('/api/collections/:id', (req, res) => {
-  const col = findCollection(req.params.id);
+app.delete('/api/collections/:id', async (req, res) => {
+  const col = await db.getCollection(req.params.id);
   if (!col) return missing(res, 'Collection');
-  const documents = db.data.documents.filter((d) => d.collectionId === col.id);
-  db.data.collections = db.data.collections.filter((c) => c.id !== col.id);
-  db.data.documents = db.data.documents.filter((d) => d.collectionId !== col.id);
-  db.flush();
+  const documents = await db.documents().then((d) => d.filter((x) => x.collectionId === col.id));
+  await Promise.all([
+    db.deleteCollection(col.id),
+    db.deleteDocumentsByCollection(col.id),
+  ]);
   res.json({ collection: col, documents });
 });
 
-app.post('/api/collections/restore', (req, res) => {
+app.post('/api/collections/restore', async (req, res) => {
   const { collection, documents } = req.body ?? {};
   if (!collection?.id) return bad(res, 'Nothing to restore.');
-  if (!findCollection(collection.id)) db.data.collections.push(collection);
+  const existing = await db.getCollection(collection.id);
+  if (!existing) await db.putCollection(collection);
   const inserted = [];
   for (const d of Array.isArray(documents) ? documents : []) {
-    if (d?.id && !findDoc(d.id)) { db.data.documents.push(d); inserted.push(d); }
+    if (d?.id && !(await db.getDocument(d.id))) {
+      await db.putDocument(d);
+      inserted.push(d);
+    }
   }
-  db.flush();
-  res.json({ collection: withCount(findCollection(collection.id)), documents: inserted });
+  const restored = await db.getCollection(collection.id);
+  res.json({ collection: await withCount(restored), documents: inserted });
 });
 
 /* ---------- documents ---------- */
 
-app.get('/api/collections/:id/documents', (req, res) => {
-  const col = findCollection(req.params.id);
+app.get('/api/collections/:id/documents', async (req, res) => {
+  const col = await db.getCollection(req.params.id);
   if (!col) return missing(res, 'Collection');
   const q = String(req.query['q'] ?? '').trim().toLowerCase();
-  const tag = String(req.query['tag'] ?? '').trim().toLowerCase();
+  const tag = String(req.query['tag'] ?? '').trim().toLowerCase() || null;
   const starred = req.query['starred'] === '1';
-  const sort = SORTS[String(req.query['sort'] ?? 'updated_desc')] ?? SORTS.updated_desc;
-  let docs = db.data.documents.filter((d) => d.collectionId === col.id);
-  if (starred) docs = docs.filter((d) => d.starred);
-  if (tag) docs = docs.filter((d) => d.tags.some((t) => t.toLowerCase() === tag));
-  if (q) docs = docs.filter((d) => docHaystack(d).includes(q));
-  res.json([...docs].sort(sort));
+  const sortFn = SORTS[String(req.query['sort'] ?? 'updated_desc')] ?? SORTS.updated_desc;
+  const docs = await db.documentsByCollection(col.id, { q, tag, starred, sortFn });
+  res.json(docs);
 });
 
-app.post('/api/collections/:id/documents', (req, res) => {
-  const col = findCollection(req.params.id);
+app.post('/api/collections/:id/documents', async (req, res) => {
+  const col = await db.getCollection(req.params.id);
   if (!col) return missing(res, 'Collection');
   const input = docInput(req.body, res);
   if (!input) return;
   const doc = { id: randomUUID(), collectionId: col.id, ...input, createdAt: now(), updatedAt: now() };
-  db.data.documents.push(doc);
-  touch(col);
-  db.flush();
+  await db.insertDocument(doc);
+  await touch(col);
   res.status(201).json(doc);
 });
 
-app.get('/api/documents/:id', (req, res) => {
-  const doc = findDoc(req.params.id);
+app.get('/api/documents/:id', async (req, res) => {
+  const doc = await db.getDocument(req.params.id);
   if (!doc) return missing(res, 'Document');
   res.json(doc);
 });
 
-app.patch('/api/documents/:id', (req, res) => {
-  const doc = findDoc(req.params.id);
+app.patch('/api/documents/:id', async (req, res) => {
+  const doc = await db.getDocument(req.params.id);
   if (!doc) return missing(res, 'Document');
   const b = req.body ?? {};
   if (b.title !== undefined) {
@@ -227,62 +227,62 @@ app.patch('/api/documents/:id', (req, res) => {
   if (b.tags !== undefined) doc.tags = [...new Set((Array.isArray(b.tags) ? b.tags : []).map((t) => String(t).trim().toLowerCase()).filter(Boolean))].slice(0, 12);
   if (b.starred !== undefined) doc.starred = Boolean(b.starred);
   doc.updatedAt = now();
-  const col = findCollection(doc.collectionId);
-  if (col) touch(col);
-  db.flush();
+  const col = await db.getCollection(doc.collectionId);
+  if (col) await touch(col);
+  await db.putDocument(doc);
   res.json(doc);
 });
 
-app.delete('/api/documents/:id', (req, res) => {
-  const doc = findDoc(req.params.id);
+app.delete('/api/documents/:id', async (req, res) => {
+  const doc = await db.getDocument(req.params.id);
   if (!doc) return missing(res, 'Document');
-  db.data.documents = db.data.documents.filter((d) => d.id !== doc.id);
-  db.flush();
+  await db.deleteDocuments([doc.id]);
   res.json(doc);
 });
 
-app.post('/api/documents/bulk-delete', (req, res) => {
-  const ids = new Set(Array.isArray(req.body?.ids) ? req.body.ids : []);
-  const removed = db.data.documents.filter((d) => ids.has(d.id));
-  db.data.documents = db.data.documents.filter((d) => !ids.has(d.id));
-  db.flush();
-  res.json({ documents: removed });
+app.post('/api/documents/bulk-delete', async (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  const docs = await db.documents().then((d) => d.filter((x) => ids.includes(x.id)));
+  await db.deleteDocuments(ids);
+  res.json({ documents: docs });
 });
 
-app.post('/api/documents/restore', (req, res) => {
+app.post('/api/documents/restore', async (req, res) => {
   const inserted = [];
   for (const d of Array.isArray(req.body?.documents) ? req.body.documents : []) {
-    if (d?.id && d?.collectionId && findCollection(d.collectionId) && !findDoc(d.id)) {
-      db.data.documents.push(d);
+    if (d?.id && d?.collectionId && (await db.getCollection(d.collectionId)) && !(await db.getDocument(d.id))) {
+      await db.putDocument(d);
       inserted.push(d);
     }
   }
-  db.flush();
   res.json({ documents: inserted });
 });
 
 /* ---------- typeahead search ---------- */
 
-app.get('/api/search', (req, res) => {
+app.get('/api/search', async (req, res) => {
   const q = String(req.query['q'] ?? '').trim().toLowerCase();
   const limit = Math.min(20, Math.max(1, Number(req.query['limit']) || 8));
-  const meta = (d) => {
-    const c = findCollection(d.collectionId);
+  const allDocs = await db.documents();
+
+  const meta = async (d) => {
+    const c = await db.getCollection(d.collectionId);
     return { collectionId: d.collectionId, collectionName: c?.name ?? 'Unknown', icon: c?.icon ?? 'folder', color: c?.color ?? '#5B8CFF', schema: c?.schema ?? [] };
   };
-  const recent = (d) => {
-    const m = meta(d);
+  const recent = async (d) => {
+    const m = await meta(d);
     const first = m.schema.map((f) => flatValue(d.values[f.key])).find((v) => v.trim()) ?? d.tags.join(', ');
     return { doc: d, collectionId: m.collectionId, collectionName: m.collectionName, icon: m.icon, color: m.color, snippet: first.slice(0, 110), matchField: 'Recent' };
   };
 
   if (!q) {
-    return res.json([...db.data.documents].sort(SORTS.updated_desc).slice(0, 6).map(recent));
+    const sorted = [...allDocs].sort(SORTS.updated_desc).slice(0, 6);
+    return res.json(await Promise.all(sorted.map(recent)));
   }
 
   const hits = [];
-  for (const d of [...db.data.documents].sort(SORTS.updated_desc)) {
-    const m = meta(d);
+  for (const d of [...allDocs].sort(SORTS.updated_desc)) {
+    const m = await meta(d);
     let source = null, matchField = null;
     if (d.title.toLowerCase().includes(q)) { source = d.title; matchField = 'Title'; }
     else if (d.tags.join(' ').toLowerCase().includes(q)) { source = d.tags.join(', '); matchField = 'Tags'; }
@@ -325,15 +325,17 @@ if (existsSync(join(dist, 'index.html'))) {
   });
 }
 
-app.listen(PORT, () => {
+app.listen(PORT, async () => {
+  const cols = await db.collections();
+  const docs = await db.documents();
   console.log('');
   console.log('  📒 Folio local API');
-  console.log(`  → http://localhost:${PORT}/api  ·  storage: server/data/folio.json`);
-  console.log(`  → ${db.data.collections.length} collections, ${db.data.documents.length} documents`);
+  console.log(`  → http://localhost:${PORT}/api  ·  storage: mongodb`);
+  console.log(`  → ${cols.length} collections, ${docs.length} documents`);
   if (existsSync(join(dist, 'index.html'))) console.log(`  → serving built app at http://localhost:${PORT}`);
   console.log('  → ng serve proxies /api here automatically (proxy.conf.json)');
   console.log('');
 });
 
-process.on('SIGINT', () => { db.flushSync(); process.exit(0); });
-process.on('SIGTERM', () => { db.flushSync(); process.exit(0); });
+process.on('SIGINT', async () => { await db.close(); process.exit(0); });
+process.on('SIGTERM', async () => { await db.close(); process.exit(0); });
