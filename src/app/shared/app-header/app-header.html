@@ -23,7 +23,7 @@
       </div>
       <button type="button" (click)="health.ping()"
               class="flex h-8 items-center gap-2 rounded-full border border-ink-700 bg-ink-850/80 px-3 font-mono text-[11px] transition-colors hover:border-ink-500"
-              [title]="health.state() === 'online' ? 'Storage: server/data/folio.json — click to re-ping' : 'Click to retry the local API'">
+              [title]="health.state() === 'online' ? 'Storage: MongoDB — click to re-ping' : 'Click to retry the API'">
         @switch (health.state()) {
           @case ('online') {
             <span class="size-1.5 rounded-full bg-viridian-500 animate-pulse-dot"></span>

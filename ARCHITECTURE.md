@@ -1,10 +1,9 @@
 # Folio — Application Architecture
 
-Folio is a local-first document studio. A user creates collections, defines the
-fields that belong in each collection, and files documents against those
-schemas. The Angular app provides the workspace and editing experience; a
-small Express API owns the durable data and stores it in a JSON file on the
-machine running the server.
+Folio is a document studio for creating collections, defining their fields, and
+filing documents against those schemas. The Angular app provides the workspace
+and editing experience; an Express API validates requests and persists
+collection and document records in MongoDB.
 
 ## At a glance
 
@@ -16,15 +15,17 @@ flowchart LR
   UI --> API
   API --> HTTP[HTTP /api requests]
   HTTP --> Express[Express API]
-  Express --> DB[JsonDb]
-  DB --> File[(server/data/folio.json)]
+  Express --> Driver[MongoDB Node.js driver]
+  Driver --> Mongo[(MongoDB database)]
+  Mongo --> Cols[(collections)]
+  Mongo --> Docs[(documents)]
   UI --> Prefs[(Browser localStorage\nsaved collection views)]
 ```
 
 The browser does not write collection or document records directly to
-`localStorage`. Those records go through the API and are persisted by the
-server. Browser storage is used only for each collection's sort, starred filter,
-and selected tag.
+`localStorage`. Those records go through the API and are persisted in MongoDB.
+Browser storage is used only for each collection's sort, starred filter, and
+selected tag.
 
 ## Technology and application shell
 
@@ -38,8 +39,11 @@ and selected tag.
   schema-generated document forms.
 - **RxJS** is used for HTTP streams, debouncing, polling, and cancellable
   loading/search pipelines.
-- **Express** exposes the local JSON API. `JsonDb` reads and writes the one-file
-  store.
+- **Express** exposes the API. The official MongoDB Node.js driver reads and
+  writes the `collections` and `documents` collections.
+- **MongoDB** is the durable source of truth for application records.
+- **Vercel** can host the Angular build and expose the Express handler as a
+  serverless function.
 - **Tailwind CSS 4** supplies utility styles and custom design tokens; global
   backgrounds, keyframes, and base rules live in `src/styles.scss`.
 
@@ -257,15 +261,17 @@ sequenceDiagram
   participant S as Signal store
   participant A as ApiService
   participant X as Express API
-  participant D as JsonDb
-  participant F as folio.json
+  participant M as MongoDb adapter
+  participant DB as MongoDB
 
   C->>S: create/update/delete action
   S->>S: optimistic signal-state patch (where applicable)
   S->>A: invoke HTTP method
   A->>X: /api request
-  X->>D: mutate in-memory db.data
-  D->>F: debounced temp-file write + atomic rename
+  X->>M: call persistence method
+  M->>DB: query or mutate collections/documents
+  DB-->>M: result
+  M-->>X: result
   X-->>A: JSON response
   A-->>S: result / error
   S->>S: reconcile success or roll back failure
@@ -282,7 +288,7 @@ missing resources, and supports:
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /api/health` | API status, counts, uptime, and storage path. |
+| `GET /api/health` | API status, MongoDB-backed counts, uptime, and storage type. |
 | `POST /api/reset` | Replace all data with the seed dataset. |
 | `GET /api/collections` | List collections with computed document counts. |
 | `POST /api/collections` | Create a collection. |
@@ -298,16 +304,22 @@ missing resources, and supports:
 | `POST /api/documents/restore` | Restore deleted documents. |
 | `GET /api/search` | Global search, or recent documents for an empty query. |
 
-[`JsonDb`](./server/db.mjs) loads `server/data/folio.json` on startup. If the
-file does not exist, it initializes it from [`seed()`](./server/seed.mjs); if
-the file cannot be parsed, it warns and reseeds. Writes are debounced by 120
-ms, serialized to a temporary file, and renamed into place to avoid truncating
-the current database file during a write. Shutdown signals flush pending data
-synchronously.
+[`MongoDb`](./server/db.mjs) is the persistence adapter. It connects through
+the official MongoDB Node.js driver using the `MONGODB_URI` environment
+variable. `MONGODB_DB` chooses the database and defaults to `folio`. The
+adapter stores collections and documents in separate MongoDB collections,
+queries records by their application-level `id`, and omits MongoDB's internal
+`_id` field from API responses. The client connection promise is shared within
+the running process, with a connection pool capped at five connections and an
+eight-second server selection timeout.
 
-This is a single-process local JSON store, not a multi-user database. Data is
-owned by the API process and stored on its filesystem; running multiple API
-instances against the same file is not a supported concurrency model.
+The API does not automatically seed a new or empty database on startup.
+[`seed()`](./server/seed.mjs) supplies demo records only when the explicit
+`POST /api/reset` endpoint is called (also available from the UI's Reset demo
+data action); reset replaces the contents of both MongoDB collections.
+Collection deletion and document deletion/restore use multiple database
+operations to preserve the undo snapshots returned to the client; these
+operations are not wrapped in a MongoDB transaction.
 
 ## Development and production
 
@@ -324,9 +336,21 @@ npm test             # Angular CLI test runner
 
 During development, Angular's dev server proxies `/api` to
 `http://localhost:3000` using [`proxy.conf.json`](./proxy.conf.json). The API
-also enables permissive CORS for direct local development. When a production
-build exists, the Express server serves static files from `dist/folio/browser`
-and falls back to `index.html` for client-side routes.
+loads `.env` for local runs (`npm run api` and `npm run serve:dist`), so define
+`MONGODB_URI` there before starting the API. `MONGODB_DB` is optional and
+defaults to `folio`. Do not commit the connection string or other credentials.
+The API also enables permissive CORS for direct local development.
+
+For Vercel, `api/index.mjs` exports the Express app as a serverless function,
+and `vercel.json` routes `/api` requests to it while serving the Angular build
+from `dist/folio/browser`. Configure `MONGODB_URI` and, optionally,
+`MONGODB_DB` in the Vercel project's environment variables. MongoDB must allow
+connections from the deployment environment. The function reuses the module's
+MongoClient promise while the runtime instance remains warm.
+
+For a local production-style run, `npm run serve:dist` builds the frontend and
+then starts the Express server, which serves `dist/folio/browser` when that
+directory exists and falls back to `index.html` for client-side routes.
 
 ## Source map
 
@@ -362,7 +386,10 @@ src/app/
 
 server/
   index.mjs                        Express API, validation, search, static serving
-  db.mjs                           JSON file load and atomic persistence
-  seed.mjs                         Demo collections and documents
-  data/folio.json                  Runtime data file (created on first run)
+  db.mjs                           MongoDB connection and persistence adapter
+  seed.mjs                         Demo collections and documents (explicit reset)
+api/
+  index.mjs                        Vercel serverless entry point for Express
+vercel.json                        Vercel build, output, and API routing config
+.env                               Local MongoDB connection settings (ignored)
 ```

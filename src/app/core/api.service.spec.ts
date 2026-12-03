@@ -25,7 +25,7 @@ describe('ApiService', () => {
 
   describe('health', () => {
     it('should GET /api/health', () => {
-      const mockHealth: Health = { ok: true, name: 'Folio', version: '1.0.0', collections: 3, docs: 42, uptime: 100, storage: 'json' };
+      const mockHealth: Health = { ok: true, name: 'Folio', version: '1.0.0', collections: 3, docs: 42, uptime: 100, storage: 'mongodb' };
       service.health().subscribe(health => expect(health).toEqual(mockHealth));
       const req = httpMock.expectOne(`${base}/health`);
       expect(req.request.method).toBe('GET');
