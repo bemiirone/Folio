@@ -42,7 +42,7 @@ export function formatValue(def: FieldDef, value: unknown): string {
   }
 }
 
-export interface HighlightPart { text: string; hit: boolean }
+interface HighlightPart { text: string; hit: boolean }
 
 export function highlightParts(text: string, query: string): HighlightPart[] {
   const q = query.trim().toLowerCase();

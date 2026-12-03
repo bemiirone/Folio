@@ -34,7 +34,7 @@ const docHaystack = (d) =>
     .join(' \u0001 ')
     .toLowerCase();
 
-export class MongoDb {
+class MongoDb {
   async collections() {
     const db = await getDb();
     return db.collection('collections').find({}, noMongoId).toArray();

@@ -80,7 +80,7 @@
         <div class="group fade-up transition-transform duration-200 hover:rotate-0"
              [class]="odd ? 'rotate-[0.4deg]' : 'rotate-[-0.35deg]'" [style.--i]="i % 9">
           <app-document-card [doc]="doc" [schema]="collection().schema" [color]="collection().color"
-                             [selected]="isSelected(doc.id)" [anySelection]="store.selectedCount() > 0"
+                             [selected]="isSelected(doc.id)"
                              (open)="openDoc.emit($event)" (star)="store.toggleStar($event)"
                              (duplicate)="store.duplicate($event)" (remove)="store.remove($event)"
                              (select)="store.toggleSelect($event)" />

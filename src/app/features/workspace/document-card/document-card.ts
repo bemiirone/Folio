@@ -15,7 +15,6 @@ export class DocumentCard {
   schema = input.required<FieldDef[]>();
   color = input.required<string>();
   selected = input(false);
-  anySelection = input(false);
 
   open = output<DocRecord>();
   star = output<DocRecord>();
