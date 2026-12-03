@@ -326,14 +326,14 @@ if (existsSync(join(dist, 'index.html'))) {
 }
 
 /* Vercel supplies the server — only listen when running locally. */
-if (!process.env.VERCEL) {
+if (!process.env.VERCEL && !process.env.VITEST) {
   app.listen(PORT, () => {
     console.log(`\n  📒 Folio API → http://localhost:${PORT}/api`);
     console.log(`  → MongoDB: ${process.env.MONGODB_DB ?? 'folio'}\n`);
   });
+
+  process.on('SIGINT', async () => { await db.close(); process.exit(0); });
+  process.on('SIGTERM', async () => { await db.close(); process.exit(0); });
 }
 
 export { app };
-
-process.on('SIGINT', async () => { await db.close(); process.exit(0); });
-process.on('SIGTERM', async () => { await db.close(); process.exit(0); });
