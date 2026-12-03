@@ -53,6 +53,10 @@ an editor drawer, and Schema Studio. Delete actions offer undo through toasts.
 For the detailed component map, data model, state ownership, API routes, and
 request flows, see [ARCHITECTURE.md](./ARCHITECTURE.md).
 
+## Screenshot:
+
+![Folio Dashboard](assets/folio-dash.png)
+
 ## Live Site:
 
 [Folio Demo](https://folio.nsmultimedia.co.uk/)
